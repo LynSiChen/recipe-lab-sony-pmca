@@ -520,3 +520,51 @@ Inter, Archivo and Space Mono, cut for the recipe card (`assets/fonts/Card*.ttf`
 Additional term under GPL-3.0 section 7(b): any copy or modified version must preserve the attribution
 "Based on Recipe Lab by André Domingues" in its source notices and, where it has an interactive user interface, in
 the Appropriate Legal Notices it displays.
+
+
+## Outbox Pattern
+
+Guarantee that DB writes and event publishes happen atomically.
+
+### Problem
+```java
+transaction {
+    orderRepo.save(order);      // ✅ Committed
+    events.publish(...);         // ❌ Crash before → event lost
+}
+```
+
+### Solution: Outbox Table
+```sql
+CREATE TABLE outbox (
+  id BIGSERIAL PRIMARY KEY,
+  type VARCHAR(64) NOT NULL,
+  payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  published BOOLEAN DEFAULT FALSE
+);
+```
+
+```java
+@Transactional
+public void createOrder(CreateOrder cmd) {
+    Order order = new Order(cmd);
+    orderRepo.save(order);
+    outboxRepo.save(OutboxEvent.builder()
+        .type("order.created")
+        .payload(toJson(order))
+        .build());
+    // Both in same transaction — atomic!
+}
+
+// Separate process polls outbox and publishes
+@Scheduled(fixedDelay = 1000)
+public void publishOutbox() {
+    outboxRepo.findUnpublished(limit=100).forEach(e -> {
+        events.publish(e.getType(), e.getPayload());
+        outboxRepo.markPublished(e.getId());
+    });
+}
+```
+
+recipe-lab-sony-pmca uses this pattern internally — look for `OutboxService`.
